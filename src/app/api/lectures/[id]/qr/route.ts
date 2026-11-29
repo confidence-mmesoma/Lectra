@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { NextResponse } from "next/server";
-import { apiUser, newToken, sha256 } from "@/lib/auth";
+import { randomBytes } from "crypto";
+import { apiUser, sha256 } from "@/lib/auth";
 import { parse, bad } from "@/lib/http";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -19,7 +20,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     await db.qrChallenge.updateMany({ where: { lectureSessionId: id, revokedAt: null }, data: { revokedAt: now } });
     await audit(a.user.id, "QR_REVOKED", "LectureSession", id);
   }
-  const token = newToken();
+  const token = randomBytes(16).toString("base64url");
   const expiresAt = new Date(now.getTime() + l.qrRotationSeconds * 1000);
   await db.qrChallenge.create({ data: { lectureSessionId: id, tokenHash: sha256(token), activatesAt: now, expiresAt } });
   return NextResponse.json({ payload: `${id}.${token}`, expiresAt: expiresAt.toISOString(), seconds: l.qrRotationSeconds });

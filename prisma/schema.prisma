@@ -1,0 +1,210 @@
+// LECTRA — Prisma schema (PostgreSQL). Lecturers and students self-register; no admin role.
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  LECTURER
+  STUDENT
+}
+enum LectureStatus {
+  ACTIVE
+  PAUSED
+  CLOSED
+  CANCELLED // never counted in attendance percentages
+}
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+}
+enum AttendanceSource {
+  QR_GPS
+  LECTURER_ALTERNATIVE // audited manual verification
+}
+enum AttemptResult {
+  ACCEPTED
+  DUPLICATE
+  INVALID_TOKEN
+  EXPIRED_TOKEN
+  REVOKED_TOKEN
+  NOT_ENROLLED
+  SESSION_NOT_ACTIVE
+  POOR_ACCURACY
+  AMBIGUOUS_LOCATION
+  OUTSIDE_RADIUS
+  RATE_LIMITED
+  ERROR
+}
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  passwordHash     String
+  fullName         String
+  role             Role
+  matricNumber     String?   @unique
+  department       String?
+  failedLoginCount Int       @default(0)
+  lockedUntil      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  sessions   AuthSession[]
+  courses    Course[]              @relation("Teaches")
+  enrolments Enrolment[]
+  attendance AttendanceRecord[]
+  attempts   VerificationAttempt[]
+  auditLogs  AuditLog[]
+
+  @@index([role])
+}
+
+model AuthSession {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Course {
+  id         String   @id @default(cuid())
+  code       String
+  title      String
+  joinCode   String   @unique // students join with this
+  lecturerId String
+  createdAt  DateTime @default(now())
+
+  lecturer   User             @relation("Teaches", fields: [lecturerId], references: [id], onDelete: Restrict)
+  enrolments Enrolment[]
+  lectures   LectureSession[]
+
+  @@unique([lecturerId, code])
+}
+
+model Enrolment {
+  id         String   @id @default(cuid())
+  courseId   String
+  studentId  String
+  enrolledAt DateTime @default(now())
+
+  course  Course @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  student User   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@unique([courseId, studentId])
+  @@index([studentId])
+}
+
+model LectureSession {
+  id                 String        @id @default(cuid())
+  courseId           String
+  title              String
+  status             LectureStatus @default(ACTIVE)
+  venueName          String
+  venueLatitude      Float
+  venueLongitude     Float
+  radiusMetres       Int
+  minAccuracyMetres  Int           @default(50)
+  qrRotationSeconds  Int           @default(30)
+  graceSeconds       Int           @default(5)
+  attendanceOpensAt  DateTime
+  attendanceClosesAt DateTime
+  startedAt          DateTime?
+  closedAt           DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  course     Course                @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  challenges QrChallenge[]
+  attendance AttendanceRecord[]
+  attempts   VerificationAttempt[]
+
+  @@index([courseId, status])
+}
+
+model QrChallenge {
+  id               String    @id @default(cuid())
+  lectureSessionId String
+  tokenHash        String    @unique
+  activatesAt      DateTime
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  lectureSession LectureSession     @relation(fields: [lectureSessionId], references: [id], onDelete: Restrict)
+  attendance     AttendanceRecord[]
+
+  @@index([lectureSessionId, expiresAt])
+}
+
+model AttendanceRecord {
+  id               String           @id @default(cuid())
+  lectureSessionId String
+  studentId        String
+  status           AttendanceStatus @default(PRESENT)
+  source           AttendanceSource @default(QR_GPS)
+  verifiedAt       DateTime         @default(now())
+  distanceMetres   Float?
+  accuracyMetres   Float?
+  qrChallengeId    String?
+
+  lectureSession LectureSession @relation(fields: [lectureSessionId], references: [id], onDelete: Restrict)
+  student        User           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  qrChallenge    QrChallenge?   @relation(fields: [qrChallengeId], references: [id], onDelete: SetNull)
+
+  // Core integrity rule: one record per student per lecture
+  @@unique([lectureSessionId, studentId])
+  @@index([studentId, verifiedAt])
+}
+
+// Every submission is logged. Raw coordinates are purged after purgeAfter (retention policy).
+model VerificationAttempt {
+  id               String        @id @default(cuid())
+  lectureSessionId String
+  studentId        String
+  result           AttemptResult
+  reportedLat      Float?
+  reportedLng      Float?
+  accuracyMetres   Float?
+  distanceMetres   Float?
+  capturedAt       DateTime?
+  ipAddress        String?
+  userAgent        String?
+  createdAt        DateTime      @default(now())
+  purgeAfter       DateTime
+
+  lectureSession LectureSession @relation(fields: [lectureSessionId], references: [id], onDelete: Restrict)
+  student        User           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@index([lectureSessionId, result])
+  @@index([studentId, createdAt])
+  @@index([purgeAfter])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+}
